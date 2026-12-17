@@ -1,0 +1,26 @@
+# 网易云音乐插件默认配置（请勿直接修改此文件，用户配置会自动保存到 data/config.yaml）
+defaultCookie: ""
+defaultUid: ""
+apiBase: ""
+enable: true
+enableSongRequest: true
+enableResolve: true
+maxList: 10
+quality: "auto"
+qualityUnblock: true
+sendVocal: true
+uploadFile: true
+downloadTimeout: 90000
+keepFileSec: 60
+ffmpegCompress: true
+compressBitrate: 128
+identifyPrefix: "识别："
+qrLoginEnable: true
+renderListCard: true
+sendNativeCard: false
+sendTextInfo: true
+enableDownloadApi: true
+downloadApi: "https://api.chksz.com/api"
+downloadApiKey: ""
+downloadMaxRetries: 3
+embedAudioTags: true

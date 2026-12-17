@@ -1,0 +1,260 @@
+import { execFile } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import { PLUGIN_DIR, PLUGIN_NAME } from './config.js'
+import { embedTags, getSongMeta, headersFor, tryHttps } from './download.js'
+import { LABEL_QUALITY_PREFIX } from './messages.js'
+import { QUALITY_LABEL } from './quality.js'
+
+const execFileAsync = promisify(execFile)
+
+export const MIN_KEEP_SEC = 5
+
+export function getTempDir() {
+  const dir = path.join(PLUGIN_DIR, 'data', 'temp')
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true })
+  }
+  return dir
+}
+
+export function scheduleCleanup(filePath, keepSec = 60) {
+  if (!filePath) return
+  const delayMs = Math.max(Number(keepSec) || 0, MIN_KEEP_SEC) * 1000
+  const timer = setTimeout(() => {
+    try {
+      if (fs.existsSync(filePath)) fs.unlinkSync(filePath)
+    } catch {
+      // ignore
+    }
+  }, delayMs)
+  if (typeof timer.unref === 'function') timer.unref()
+}
+
+function sanitizeFileName(name) {
+  return String(name || 'audio')
+    .replace(/[\\/:*?"<>|]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 80)
+}
+
+function guessExt(url, contentType = '') {
+  const ct = String(contentType || '').toLowerCase()
+  if (ct.includes('flac')) return 'flac'
+  if (ct.includes('mp4') || ct.includes('m4a') || ct.includes('aac')) return 'm4a'
+  if (ct.includes('ogg')) return 'ogg'
+  if (ct.includes('wav')) return 'wav'
+  if (ct.includes('mpeg') || ct.includes('mp3')) return 'mp3'
+  try {
+    const pathname = new URL(url).pathname.toLowerCase()
+    const m = pathname.match(/\.(flac|mp3|m4a|aac|ogg|wav)$/)
+    if (m) return m[1]
+  } catch {
+    // ignore
+  }
+  return 'mp3'
+}
+
+async function downloadFile(url, basePath, timeoutMs = 90000) {
+  const finalUrl = await tryHttps(url)
+  const res = await fetch(finalUrl, {
+    method: 'GET',
+    headers: headersFor(finalUrl),
+    redirect: 'follow',
+    signal: AbortSignal.timeout(timeoutMs),
+  })
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status}`)
+  }
+  const ext = guessExt(res.url || finalUrl, res.headers.get('content-type') || '')
+  const filePath = `${basePath}.${ext}`
+  const buf = Buffer.from(await res.arrayBuffer())
+  if (!buf.length) throw new Error('下载内容为空')
+  fs.writeFileSync(filePath, buf)
+  return { filePath, ext, size: buf.length }
+}
+
+async function fetchCoverBuffer(coverUrl) {
+  if (!coverUrl) return null
+  try {
+    const res = await fetch(coverUrl, {
+      method: 'GET',
+      headers: headersFor(coverUrl),
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!res.ok) return null
+    return Buffer.from(await res.arrayBuffer())
+  } catch {
+    return null
+  }
+}
+
+async function compressToMp3(srcPath, destPath, bitrateKbps = 128) {
+  await execFileAsync('ffmpeg', [
+    '-y',
+    '-i',
+    srcPath,
+    '-vn',
+    '-acodec',
+    'libmp3lame',
+    '-b:a',
+    `${bitrateKbps}k`,
+    destPath,
+  ], { timeout: 60000 })
+  return destPath
+}
+
+export async function deliverSong(e, song, play, cfg = {}, options = {}) {
+  const url = play?.url
+  if (!url) return { ok: false, reason: '无可用播放链接' }
+
+  const keepSec = Number(cfg.keepFileSec ?? 60)
+  const timeoutMs = Math.max(10000, Number(cfg.downloadTimeout ?? 90000))
+  const sendVocal = cfg.sendVocal !== false
+  const uploadFile = cfg.uploadFile !== false
+  const sendTextInfo = cfg.sendTextInfo !== false && !options.skipTextInfo
+  const sendNativeCard = Boolean(cfg.sendNativeCard) && !options.skipNativeCard
+
+  // 1. 可选：发送 OneBot 原生音乐卡片（仅支持的协议端有效，失败静默跳过）
+  if (sendNativeCard && song?.id) {
+    try {
+      if (typeof segment?.music === 'function') {
+        await e.reply(segment.music('163', song.id))
+      } else {
+        await e.reply({ type: 'music', data: { type: '163', id: String(song.id) } })
+      }
+    } catch (err) {
+      logger.debug(`[${PLUGIN_NAME}] 原生音乐卡片发送跳过: ${err.message}`)
+    }
+  }
+
+  // 2. 下载音频（支持专用下载 API 直链刷新重试）
+  const tempDir = getTempDir()
+  const baseName = `${sanitizeFileName(song.name)}-${sanitizeFileName(song.artist)}`
+  const uniquePrefix = path.join(tempDir, `ncm_${song.id || Date.now()}_${Date.now()}`)
+
+  let downloaded = null
+  let currentUrl = url
+  const maxRetries = Math.max(1, Number(cfg.downloadMaxRetries || 3))
+
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      downloaded = await downloadFile(currentUrl, uniquePrefix, timeoutMs)
+      break
+    } catch (err) {
+      logger.warn(`[${PLUGIN_NAME}] 音频下载失败 (${attempt}/${maxRetries}): ${err.message}`)
+      if (attempt < maxRetries && play.fromDownloadApi && song.id) {
+        const refreshed = await getSongMeta(song.id, play.level || cfg.quality, cfg)
+        if (refreshed?.url) currentUrl = refreshed.url
+      }
+    }
+  }
+
+  if (!downloaded) {
+    return { ok: false, reason: '音频下载失败' }
+  }
+
+  const { filePath, ext } = downloaded
+  scheduleCleanup(filePath, keepSec)
+
+  // 3. 写入音频标签与封面
+  if (cfg.embedAudioTags !== false && ext === 'mp3') {
+    const coverBuf = await fetchCoverBuffer(song.cover)
+    await embedTags(filePath, ext, {
+      name: song.name,
+      artist: song.artist,
+      album: song.album,
+      imgBuffer: coverBuf,
+    })
+  }
+
+  // 4. 附带文本信息
+  if (sendTextInfo) {
+    const qualityLabel = play.qualityLabel || QUALITY_LABEL[play.level] || play.level || ''
+    const infoLines = [
+      `♪ ${song.name || '未知'} - ${song.artist || '未知'}`,
+      song.album ? `专辑：${song.album}` : '',
+      qualityLabel ? `${LABEL_QUALITY_PREFIX}${qualityLabel}` : '',
+    ].filter(Boolean)
+    if (infoLines.length) {
+      try {
+        await e.reply(infoLines.join('\n'))
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  let vocalOk = false
+  let fileOk = false
+  let compressedPath = null
+
+  // 5. 语音通道投递
+  if (sendVocal) {
+    try {
+      await e.reply(segment.record(filePath))
+      vocalOk = true
+    } catch (err) {
+      logger.warn(`[${PLUGIN_NAME}] 语音发送失败: ${err.message}`)
+      if (cfg.ffmpegCompress !== false && ext !== 'mp3') {
+        try {
+          compressedPath = `${uniquePrefix}_voice.mp3`
+          await compressToMp3(filePath, compressedPath, Number(cfg.compressBitrate || 128))
+          scheduleCleanup(compressedPath, keepSec)
+          await e.reply(segment.record(compressedPath))
+          vocalOk = true
+        } catch (err2) {
+          logger.warn(`[${PLUGIN_NAME}] 压缩语音兜底失败: ${err2.message}`)
+        }
+      }
+    }
+  }
+
+  // 6. 群/好友文件通道投递
+  if (uploadFile) {
+    const targetName = `${baseName}.${ext}`
+    const sendTargetFile = async (p, name) => {
+      if (e.isGroup && typeof e.group?.sendFile === 'function') {
+        await e.group.sendFile(p, name)
+        return true
+      }
+      if (typeof e.friend?.sendFile === 'function') {
+        await e.friend.sendFile(p, name)
+        return true
+      }
+      if (typeof segment?.file === 'function') {
+        await e.reply(segment.file(p, name))
+        return true
+      }
+      return false
+    }
+
+    try {
+      fileOk = await sendTargetFile(filePath, targetName)
+    } catch (err) {
+      logger.warn(`[${PLUGIN_NAME}] 文件发送失败: ${err.message}`)
+      if (cfg.ffmpegCompress !== false && ext !== 'mp3') {
+        try {
+          const mp3Path = compressedPath || `${uniquePrefix}_file.mp3`
+          if (!compressedPath) {
+            await compressToMp3(filePath, mp3Path, Number(cfg.compressBitrate || 128))
+            scheduleCleanup(mp3Path, keepSec)
+          }
+          fileOk = await sendTargetFile(mp3Path, `${baseName}.mp3`)
+        } catch (err2) {
+          logger.warn(`[${PLUGIN_NAME}] 压缩文件兜底失败: ${err2.message}`)
+        }
+      }
+    }
+  }
+
+  const ok = vocalOk || fileOk
+  return {
+    ok,
+    vocalOk,
+    fileOk,
+    reason: ok ? '' : '语音与文件通道均发送失败',
+  }
+}
