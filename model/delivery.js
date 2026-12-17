@@ -289,26 +289,40 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
 
       let sendPath = filePath
       let targetName = `${baseName}.${ext}`
-      if (cfg.ffmpegCompress !== false && size > BASE64_COMPRESS_THRESHOLD) {
+
+      // 若文件 > 2MB，优先把直链 URL 交给协议端直接拉取（仅 ~200B WS 消息，避免大体积 base64 经 Cloudflare/反代超时断连）
+      if (size > 2 * 1024 * 1024 && url) {
         try {
-          sendPath = await ensureCompactMp3()
-          targetName = `${baseName}.mp3`
-          logger.info(`[${PLUGIN_NAME}] 文件较大 (${(size / 1048576).toFixed(1)}MB)，已压缩为 MP3 发送`)
-        } catch (compErr) {
-          logger.warn(`[${PLUGIN_NAME}] 预压缩失败，尝试发送原文件: ${compErr.message}`)
+          if (await sendViaOneBotMsg(url, targetName)) {
+            fileOk = true
+          }
+        } catch (urlErr) {
+          logger.warn(`[${PLUGIN_NAME}] 直链 URL 发送失败，回退本地压缩上传: ${urlErr.message}`)
         }
       }
 
-      try {
-        fileOk = await sendTargetFile(sendPath, targetName)
-      } catch (err) {
-        logger.warn(`[${PLUGIN_NAME}] 文件发送失败: ${err.message}`)
-        if (cfg.ffmpegCompress !== false && sendPath === filePath) {
+      if (!fileOk) {
+        if (cfg.ffmpegCompress !== false && size > BASE64_COMPRESS_THRESHOLD) {
           try {
-            const compact = await ensureCompactMp3()
-            fileOk = await sendTargetFile(compact, `${baseName}.mp3`)
-          } catch (err2) {
-            logger.warn(`[${PLUGIN_NAME}] 压缩文件兜底失败: ${err2.message}`)
+            sendPath = await ensureCompactMp3()
+            targetName = `${baseName}.mp3`
+            logger.info(`[${PLUGIN_NAME}] 文件较大 (${(size / 1048576).toFixed(1)}MB)，已压缩为 MP3 发送`)
+          } catch (compErr) {
+            logger.warn(`[${PLUGIN_NAME}] 预压缩失败，尝试发送原文件: ${compErr.message}`)
+          }
+        }
+
+        try {
+          fileOk = await sendTargetFile(sendPath, targetName)
+        } catch (err) {
+          logger.warn(`[${PLUGIN_NAME}] 文件发送失败: ${err.message}`)
+          if (cfg.ffmpegCompress !== false && sendPath === filePath) {
+            try {
+              const compact = await ensureCompactMp3()
+              fileOk = await sendTargetFile(compact, `${baseName}.mp3`)
+            } catch (err2) {
+              logger.warn(`[${PLUGIN_NAME}] 压缩文件兜底失败: ${err2.message}`)
+            }
           }
         }
       }
