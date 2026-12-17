@@ -191,10 +191,12 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
   let fileOk = false
   let compressedPath = null
 
-  // 5. 语音通道投递
+  const toBase64Uri = (p) => `base64://${fs.readFileSync(p).toString('base64')}`
+
+  // 5. 语音通道投递（优先 base64:// 内联直发，兼容 Docker 跨容器部署，不依赖共享文件系统）
   if (sendVocal) {
     try {
-      await e.reply(segment.record(filePath))
+      await e.reply(segment.record(toBase64Uri(filePath)))
       vocalOk = true
     } catch (err) {
       logger.warn(`[${PLUGIN_NAME}] 语音发送失败: ${err.message}`)
@@ -203,7 +205,7 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
           compressedPath = `${uniquePrefix}_voice.mp3`
           await compressToMp3(filePath, compressedPath, Number(cfg.compressBitrate || 128))
           scheduleCleanup(compressedPath, keepSec)
-          await e.reply(segment.record(compressedPath))
+          await e.reply(segment.record(toBase64Uri(compressedPath)))
           vocalOk = true
         } catch (err2) {
           logger.warn(`[${PLUGIN_NAME}] 压缩语音兜底失败: ${err2.message}`)
@@ -212,23 +214,31 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
     }
   }
 
-  // 6. 群/好友文件通道投递
+  // 6. 群/好友文件通道投递（优先 base64:// 内联直发，失败时回退本地路径）
   if (uploadFile) {
     const targetName = `${baseName}.${ext}`
     const sendTargetFile = async (p, name) => {
-      if (e.isGroup && typeof e.group?.sendFile === 'function') {
-        await e.group.sendFile(p, name)
-        return true
+      const payload = toBase64Uri(p)
+      const trySend = async (fileArg) => {
+        if (e.isGroup && typeof e.group?.sendFile === 'function') {
+          await e.group.sendFile(fileArg, name)
+          return true
+        }
+        if (typeof e.friend?.sendFile === 'function') {
+          await e.friend.sendFile(fileArg, name)
+          return true
+        }
+        if (typeof segment?.file === 'function') {
+          await e.reply(segment.file(fileArg, name))
+          return true
+        }
+        return false
       }
-      if (typeof e.friend?.sendFile === 'function') {
-        await e.friend.sendFile(p, name)
-        return true
+      try {
+        return await trySend(payload)
+      } catch {
+        return await trySend(p)
       }
-      if (typeof segment?.file === 'function') {
-        await e.reply(segment.file(p, name))
-        return true
-      }
-      return false
     }
 
     try {
