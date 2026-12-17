@@ -127,12 +127,6 @@ function cleanName(s) {
   return String(s || '').replace(/<[^>]+>/g, '').trim()
 }
 
-function payTag(s) {
-  if (s?.payplay) return ' [VIP/付费]'
-  if (s?.trial) return ' [试听]'
-  return ''
-}
-
 // ──────────── 纯文本格式化（兜底） ────────────
 
 export function formatSongList(lst, title, tip = '') {
@@ -142,7 +136,7 @@ export function formatSongList(lst, title, tip = '') {
   const lines = [`♫ ${title}`]
   lst.forEach((s, i) => {
     const dur = s.duration ? ` (${s.duration})` : ''
-    lines.push(`${i + 1}. ${s.name || '未知'} - ${s.artist || '未知'}${payTag(s)}${dur}`)
+    lines.push(`${i + 1}. ${s.name || '未知'} - ${s.artist || '未知'}${dur}`)
   })
   lines.push(`\n发送 #ncm听序号 播放（共${lst.length}首）`)
   if (tip) lines.push(tip)
@@ -169,7 +163,7 @@ export function formatDetailText(song, play = null, tip = '') {
     qualityLabel = play.qualityLabel || QUALITY_LABEL[play.level] || play.level || ''
   }
   const lines = [
-    `♪ ${song?.name || '未知'} - ${song?.artist || '未知'}${payTag(song)}`,
+    `♪ ${song?.name || '未知'} - ${song?.artist || '未知'}`,
     song?.album ? `专辑：${song.album}` : '',
     qualityLabel ? `${LABEL_QUALITY_PREFIX}${qualityLabel}` : '',
     tip || '',
@@ -237,7 +231,7 @@ function plainHelpLine(item, col) {
 export function formatHelpText(cfg, version = '') {
   const apiHint = cfg?.apiBase ? apiHintFor(cfg) : '⚠ API 未配置'
   const lines = [
-    version ? `🎵 网易云音乐插件 v${version}` : '🎵 网易云音乐插件',
+    '🎵 网易云音乐插件',
     `「${apiHint}」`,
   ]
   for (const sec of HELP_SECTIONS) {

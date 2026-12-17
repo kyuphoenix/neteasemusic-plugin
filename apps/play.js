@@ -29,7 +29,6 @@ export class NcmPlay extends plugin {
     if (!m) return false
     const keyword = m[1].trim()
     try {
-      await e.reply(`正在搜索：${keyword}`)
       const pageSize = Math.max(1, Math.min(asInt(cfg.maxList ?? 10, 10), 20))
       const lst = await ncmapi.search(keyword, { type: 1, limit: pageSize, userKey: svc.getUserKey(e) })
       if (!lst.length) {

@@ -500,45 +500,15 @@
               </div>
               <div class="song-right">
                 {{if song.duration}}<div class="song-duration">{{song.duration}}</div>{{else}}<div class="song-duration"></div>{{/if}}
-                <div class="song-tag {{song.payplay ? '' : 'free'}}">{{song.payplay ? '付费' : '免费'}}</div>
               </div>
             </div>
             {{/each}}
           </div>
         </div>
 
-        <div class="section">
-          <div class="section-head">
-            <div class="section-dot"></div>
-            <div class="section-title">常用指令</div>
-            <div class="section-tag">快捷</div>
-          </div>
-          <div class="cmd-list">
-            <div class="cmd">
-              <div class="cmd-main">
-                <div class="cmd-name">#ncm听序号</div>
-                <div class="cmd-desc">播放当前列表中的指定歌曲</div>
-              </div>
-              <div class="cmd-example">#ncm听1</div>
-            </div>
-            <div class="cmd">
-              <div class="cmd-main">
-                <div class="cmd-name">#ncm播放 关键词</div>
-                <div class="cmd-desc">搜索并直接播放第一首</div>
-              </div>
-              <div class="cmd-example">#ncm播放 晴天</div>
-            </div>
-          </div>
-        </div>
-
         <div class="tips">
           <div class="tips-title"><span>!</span>小提示</div>
           <div class="tips-body">{{data.tip || '发送 #ncm听序号 播放（会话内也可 #听序号）；列表约 10 分钟内有效。'}}</div>
-        </div>
-
-        <div class="footer">
-          <div class="footer-left">{{data.apiHint || 'API 已对接'}}</div>
-          <div class="footer-right">neteasemusic-plugin</div>
         </div>
       </div>
     </div>
