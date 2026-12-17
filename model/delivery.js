@@ -233,7 +233,7 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
     return { ok, vocalOk, fileOk, reason: ok ? '' : '音频下载失败' }
   }
 
-  const { filePath, ext, size } = downloaded
+  const { filePath, ext } = downloaded
   let compressedPath = null
 
   try {
@@ -249,9 +249,7 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
     }
 
     const toBase64Uri = (p) => `base64://${fs.readFileSync(p).toString('base64')}`
-    const BASE64_COMPRESS_THRESHOLD = 8 * 1024 * 1024
 
-    // 若原文件超过 8MB（如 25MB+ 无损 FLAC），先用 ffmpeg 压成紧凑 MP3，避免 30MB+ base64 阻塞 WebSocket 导致 60 秒超时断连
     const ensureCompactMp3 = async () => {
       if (compressedPath && fs.existsSync(compressedPath)) return compressedPath
       const outPath = `${uniquePrefix}_compact.mp3`
@@ -260,22 +258,14 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
       return compressedPath
     }
 
-    // 5. 语音通道兜底投递
+    // 5. 语音通道兜底投递（先发原文件，失败且开启 ffmpegCompress 时再压成 MP3 重试）
     if (sendVocal && !vocalOk) {
       try {
-        let voicePath = filePath
-        if (cfg.ffmpegCompress !== false && (ext !== 'mp3' || size > BASE64_COMPRESS_THRESHOLD)) {
-          try {
-            voicePath = await ensureCompactMp3()
-          } catch {
-            voicePath = filePath
-          }
-        }
-        await e.reply(segment.record(toBase64Uri(voicePath)))
+        await e.reply(segment.record(toBase64Uri(filePath)))
         vocalOk = true
       } catch (err) {
         logger.warn(`[${PLUGIN_NAME}] 语音发送失败: ${err.message}`)
-        if (cfg.ffmpegCompress !== false && !compressedPath) {
+        if (cfg.ffmpegCompress !== false) {
           try {
             const compact = await ensureCompactMp3()
             await e.reply(segment.record(toBase64Uri(compact)))
@@ -287,7 +277,7 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
       }
     }
 
-    // 6. 群/好友文件通道兜底投递
+    // 6. 群/好友文件通道兜底投递（先发原文件，失败且开启 ffmpegCompress 时再压成 MP3 重试）
     if (uploadFile && !fileOk) {
       const sendTargetFile = async (p, name) => {
         const payload = toBase64Uri(p)
@@ -319,24 +309,11 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
         }
       }
 
-      let sendPath = filePath
-      let targetName = `${baseName}.${ext}`
-
-      if (cfg.ffmpegCompress !== false && size > BASE64_COMPRESS_THRESHOLD) {
-        try {
-          sendPath = await ensureCompactMp3()
-          targetName = `${baseName}.mp3`
-          logger.info(`[${PLUGIN_NAME}] 文件较大 (${(size / 1048576).toFixed(1)}MB)，已压缩为 MP3 发送`)
-        } catch (compErr) {
-          logger.warn(`[${PLUGIN_NAME}] 预压缩失败，尝试发送原文件: ${compErr.message}`)
-        }
-      }
-
       try {
-        fileOk = await sendTargetFile(sendPath, targetName)
+        fileOk = await sendTargetFile(filePath, `${baseName}.${ext}`)
       } catch (err) {
         logger.warn(`[${PLUGIN_NAME}] 文件发送失败: ${err.message}`)
-        if (cfg.ffmpegCompress !== false && sendPath === filePath) {
+        if (cfg.ffmpegCompress !== false) {
           try {
             const compact = await ensureCompactMp3()
             fileOk = await sendTargetFile(compact, `${baseName}.mp3`)
