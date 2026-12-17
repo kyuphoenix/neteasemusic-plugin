@@ -7,7 +7,9 @@ export function supportGuoba() {
     pluginInfo: {
       name: 'neteasemusic-plugin',
       title: '网易云音乐点歌/解析插件',
-      author: '@wbndm',
+      author: '@kyuphoenix',
+      authorLink: 'https://github.com/kyuphoenix',
+      link: 'https://github.com/kyuphoenix/neteasemusic-plugin',
       description: '基于 api-enhanced 与 Puppeteer 渲染的 TRSS-Yunzai 网易云音乐插件',
       isV3: true,
       isV2: false,

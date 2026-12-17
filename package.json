@@ -4,7 +4,11 @@
   "description": "TRSS-Yunzai 网易云音乐点歌/解析/探索/账号管理插件（基于 api-enhanced 与 Puppeteer 渲染）",
   "type": "module",
   "main": "index.js",
-  "author": "wbndm",
+  "author": "kyuphoenix",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kyuphoenix/neteasemusic-plugin.git"
+  },
   "license": "MIT",
   "dependencies": {
     "yaml": "^2.3.4"
