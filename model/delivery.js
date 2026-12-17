@@ -226,12 +226,26 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
     }
   }
 
-  // 6. 群/好友文件通道投递（优先 base64:// 内联直发，失败时回退本地路径）
+  // 6. 群/好友文件通道投递（优先走 OneBot send_msg 的 file 段 base64:// 内联直发，与 AstrBot 一致；失败再回退 sendFile）
   if (uploadFile) {
     const targetName = `${baseName}.${ext}`
+    const sendViaOneBotMsg = async (fileArg, name) => {
+      if (typeof e.bot?.sendApi !== 'function') return false
+      const seg = { type: 'file', data: { file: fileArg, name } }
+      if (e.isGroup && e.group_id) {
+        await e.bot.sendApi('send_group_msg', { group_id: Number(e.group_id), message: [seg] })
+        return true
+      }
+      if (e.user_id) {
+        await e.bot.sendApi('send_private_msg', { user_id: Number(e.user_id), message: [seg] })
+        return true
+      }
+      return false
+    }
+
     const sendTargetFile = async (p, name) => {
       const payload = toBase64Uri(p)
-      const trySend = async (fileArg) => {
+      const trySendFileApi = async (fileArg) => {
         if (e.isGroup && typeof e.group?.sendFile === 'function') {
           await e.group.sendFile(fileArg, name)
           return true
@@ -247,10 +261,15 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
         return false
       }
       try {
-        return await trySend(payload)
+        if (await sendViaOneBotMsg(payload, name)) return true
+      } catch (msgErr) {
+        logger.warn(`[${PLUGIN_NAME}] OneBot file 段直发失败 (${(fs.statSync(p).size / 1048576).toFixed(1)}MB): ${msgErr.message}`)
+      }
+      try {
+        return await trySendFileApi(payload)
       } catch (b64Err) {
-        logger.warn(`[${PLUGIN_NAME}] base64 文件发送失败 (${(fs.statSync(p).size / 1048576).toFixed(1)}MB): ${b64Err.message}`)
-        return await trySend(p)
+        logger.warn(`[${PLUGIN_NAME}] base64 sendFile 失败 (${(fs.statSync(p).size / 1048576).toFixed(1)}MB): ${b64Err.message}`)
+        return await trySendFileApi(p)
       }
     }
 
