@@ -40,7 +40,16 @@ function sanitizeFileName(name) {
     .slice(0, 80)
 }
 
-function guessExt(url, contentType = '') {
+function detectExt(buf, url, contentType = '', level = '') {
+  if (buf && buf.length >= 12) {
+    const head4 = buf.subarray(0, 4).toString('ascii')
+    const head3 = buf.subarray(0, 3).toString('ascii')
+    if (head4 === 'fLaC') return 'flac'
+    if (head3 === 'ID3' || (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)) return 'mp3'
+    if (head4 === 'OggS') return 'ogg'
+    if (head4 === 'RIFF') return 'wav'
+    if (buf.subarray(4, 8).toString('ascii') === 'ftyp') return 'm4a'
+  }
   const ct = String(contentType || '').toLowerCase()
   if (ct.includes('flac')) return 'flac'
   if (ct.includes('mp4') || ct.includes('m4a') || ct.includes('aac')) return 'm4a'
@@ -54,10 +63,13 @@ function guessExt(url, contentType = '') {
   } catch {
     // ignore
   }
+  if (['lossless', 'hires', 'jymaster', 'sky', 'vivid', 'jyeffect'].includes(String(level).toLowerCase())) {
+    return 'flac'
+  }
   return 'mp3'
 }
 
-async function downloadFile(url, basePath, timeoutMs = 90000) {
+async function downloadFile(url, basePath, timeoutMs = 90000, level = '') {
   const finalUrl = await tryHttps(url)
   const res = await fetch(finalUrl, {
     method: 'GET',
@@ -68,10 +80,10 @@ async function downloadFile(url, basePath, timeoutMs = 90000) {
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`)
   }
-  const ext = guessExt(res.url || finalUrl, res.headers.get('content-type') || '')
-  const filePath = `${basePath}.${ext}`
   const buf = Buffer.from(await res.arrayBuffer())
   if (!buf.length) throw new Error('下载内容为空')
+  const ext = detectExt(buf, res.url || finalUrl, res.headers.get('content-type') || '', level)
+  const filePath = `${basePath}.${ext}`
   fs.writeFileSync(filePath, buf)
   return { filePath, ext, size: buf.length }
 }
@@ -141,7 +153,7 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
 
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     try {
-      downloaded = await downloadFile(currentUrl, uniquePrefix, timeoutMs)
+      downloaded = await downloadFile(currentUrl, uniquePrefix, timeoutMs, play.level || cfg.quality)
       break
     } catch (err) {
       logger.warn(`[${PLUGIN_NAME}] 音频下载失败 (${attempt}/${maxRetries}): ${err.message}`)
@@ -156,7 +168,7 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
     return { ok: false, reason: '音频下载失败' }
   }
 
-  const { filePath, ext } = downloaded
+  const { filePath, ext, size } = downloaded
   scheduleCleanup(filePath, keepSec)
 
   // 3. 写入音频标签与封面
@@ -236,7 +248,8 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
       }
       try {
         return await trySend(payload)
-      } catch {
+      } catch (b64Err) {
+        logger.warn(`[${PLUGIN_NAME}] base64 文件发送失败 (${(fs.statSync(p).size / 1048576).toFixed(1)}MB): ${b64Err.message}`)
         return await trySend(p)
       }
     }
@@ -245,7 +258,7 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
       fileOk = await sendTargetFile(filePath, targetName)
     } catch (err) {
       logger.warn(`[${PLUGIN_NAME}] 文件发送失败: ${err.message}`)
-      if (cfg.ffmpegCompress !== false && ext !== 'mp3') {
+      if (cfg.ffmpegCompress !== false && (ext !== 'mp3' || size > 8 * 1024 * 1024)) {
         try {
           const mp3Path = compressedPath || `${uniquePrefix}_file.mp3`
           if (!compressedPath) {
