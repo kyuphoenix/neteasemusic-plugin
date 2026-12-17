@@ -169,134 +169,162 @@ export async function deliverSong(e, song, play, cfg = {}, options = {}) {
   }
 
   const { filePath, ext, size } = downloaded
-  scheduleCleanup(filePath, keepSec)
-
-  // 3. 写入音频标签与封面
-  if (cfg.embedAudioTags !== false && ext === 'mp3') {
-    const coverBuf = await fetchCoverBuffer(song.cover)
-    await embedTags(filePath, ext, {
-      name: song.name,
-      artist: song.artist,
-      album: song.album,
-      imgBuffer: coverBuf,
-    })
-  }
-
-  // 4. 附带文本信息
-  if (sendTextInfo) {
-    const qualityLabel = play.qualityLabel || QUALITY_LABEL[play.level] || play.level || ''
-    const infoLines = [
-      `♪ ${song.name || '未知'} - ${song.artist || '未知'}`,
-      song.album ? `专辑：${song.album}` : '',
-      qualityLabel ? `${LABEL_QUALITY_PREFIX}${qualityLabel}` : '',
-    ].filter(Boolean)
-    if (infoLines.length) {
-      try {
-        await e.reply(infoLines.join('\n'))
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  let vocalOk = false
-  let fileOk = false
   let compressedPath = null
 
-  const toBase64Uri = (p) => `base64://${fs.readFileSync(p).toString('base64')}`
+  try {
+    // 3. 写入音频标签与封面
+    if (cfg.embedAudioTags !== false && ext === 'mp3') {
+      const coverBuf = await fetchCoverBuffer(song.cover)
+      await embedTags(filePath, ext, {
+        name: song.name,
+        artist: song.artist,
+        album: song.album,
+        imgBuffer: coverBuf,
+      })
+    }
 
-  // 5. 语音通道投递（优先 base64:// 内联直发，兼容 Docker 跨容器部署，不依赖共享文件系统）
-  if (sendVocal) {
-    try {
-      await e.reply(segment.record(toBase64Uri(filePath)))
-      vocalOk = true
-    } catch (err) {
-      logger.warn(`[${PLUGIN_NAME}] 语音发送失败: ${err.message}`)
-      if (cfg.ffmpegCompress !== false && ext !== 'mp3') {
+    // 4. 附带文本信息
+    if (sendTextInfo) {
+      const qualityLabel = play.qualityLabel || QUALITY_LABEL[play.level] || play.level || ''
+      const infoLines = [
+        `♪ ${song.name || '未知'} - ${song.artist || '未知'}`,
+        song.album ? `专辑：${song.album}` : '',
+        qualityLabel ? `${LABEL_QUALITY_PREFIX}${qualityLabel}` : '',
+      ].filter(Boolean)
+      if (infoLines.length) {
         try {
-          compressedPath = `${uniquePrefix}_voice.mp3`
-          await compressToMp3(filePath, compressedPath, Number(cfg.compressBitrate || 128))
-          scheduleCleanup(compressedPath, keepSec)
-          await e.reply(segment.record(toBase64Uri(compressedPath)))
-          vocalOk = true
-        } catch (err2) {
-          logger.warn(`[${PLUGIN_NAME}] 压缩语音兜底失败: ${err2.message}`)
+          await e.reply(infoLines.join('\n'))
+        } catch {
+          // ignore
         }
       }
     }
-  }
 
-  // 6. 群/好友文件通道投递（优先走 OneBot send_msg 的 file 段 base64:// 内联直发，与 AstrBot 一致；失败再回退 sendFile）
-  if (uploadFile) {
-    const targetName = `${baseName}.${ext}`
-    const sendViaOneBotMsg = async (fileArg, name) => {
-      if (typeof e.bot?.sendApi !== 'function') return false
-      const seg = { type: 'file', data: { file: fileArg, name } }
-      if (e.isGroup && e.group_id) {
-        await e.bot.sendApi('send_group_msg', { group_id: Number(e.group_id), message: [seg] })
-        return true
-      }
-      if (e.user_id) {
-        await e.bot.sendApi('send_private_msg', { user_id: Number(e.user_id), message: [seg] })
-        return true
-      }
-      return false
+    let vocalOk = false
+    let fileOk = false
+    const toBase64Uri = (p) => `base64://${fs.readFileSync(p).toString('base64')}`
+    const BASE64_COMPRESS_THRESHOLD = 8 * 1024 * 1024
+
+    // 若原文件超过 8MB（如 25MB+ 无损 FLAC），先用 ffmpeg 压成紧凑 MP3，避免 30MB+ base64 阻塞 WebSocket 导致 60 秒超时断连
+    const ensureCompactMp3 = async () => {
+      if (compressedPath && fs.existsSync(compressedPath)) return compressedPath
+      const outPath = `${uniquePrefix}_compact.mp3`
+      await compressToMp3(filePath, outPath, Number(cfg.compressBitrate || 128))
+      compressedPath = outPath
+      return compressedPath
     }
 
-    const sendTargetFile = async (p, name) => {
-      const payload = toBase64Uri(p)
-      const trySendFileApi = async (fileArg) => {
-        if (e.isGroup && typeof e.group?.sendFile === 'function') {
-          await e.group.sendFile(fileArg, name)
+    // 5. 语音通道投递（优先 base64:// 内联直发，兼容 Docker 跨容器部署）
+    if (sendVocal) {
+      try {
+        let voicePath = filePath
+        if (cfg.ffmpegCompress !== false && (ext !== 'mp3' || size > BASE64_COMPRESS_THRESHOLD)) {
+          try {
+            voicePath = await ensureCompactMp3()
+          } catch {
+            voicePath = filePath
+          }
+        }
+        await e.reply(segment.record(toBase64Uri(voicePath)))
+        vocalOk = true
+      } catch (err) {
+        logger.warn(`[${PLUGIN_NAME}] 语音发送失败: ${err.message}`)
+        if (cfg.ffmpegCompress !== false && !compressedPath) {
+          try {
+            const compact = await ensureCompactMp3()
+            await e.reply(segment.record(toBase64Uri(compact)))
+            vocalOk = true
+          } catch (err2) {
+            logger.warn(`[${PLUGIN_NAME}] 压缩语音兜底失败: ${err2.message}`)
+          }
+        }
+      }
+    }
+
+    // 6. 群/好友文件通道投递（超过 8MB 先压缩再走 OneBot file 段 base64:// 直发）
+    if (uploadFile) {
+      const sendViaOneBotMsg = async (fileArg, name) => {
+        if (typeof e.bot?.sendApi !== 'function') return false
+        const seg = { type: 'file', data: { file: fileArg, name } }
+        if (e.isGroup && e.group_id) {
+          await e.bot.sendApi('send_group_msg', { group_id: Number(e.group_id), message: [seg] })
           return true
         }
-        if (typeof e.friend?.sendFile === 'function') {
-          await e.friend.sendFile(fileArg, name)
-          return true
-        }
-        if (typeof segment?.file === 'function') {
-          await e.reply(segment.file(fileArg, name))
+        if (e.user_id) {
+          await e.bot.sendApi('send_private_msg', { user_id: Number(e.user_id), message: [seg] })
           return true
         }
         return false
       }
-      try {
-        if (await sendViaOneBotMsg(payload, name)) return true
-      } catch (msgErr) {
-        logger.warn(`[${PLUGIN_NAME}] OneBot file 段直发失败 (${(fs.statSync(p).size / 1048576).toFixed(1)}MB): ${msgErr.message}`)
-      }
-      try {
-        return await trySendFileApi(payload)
-      } catch (b64Err) {
-        logger.warn(`[${PLUGIN_NAME}] base64 sendFile 失败 (${(fs.statSync(p).size / 1048576).toFixed(1)}MB): ${b64Err.message}`)
-        return await trySendFileApi(p)
-      }
-    }
 
-    try {
-      fileOk = await sendTargetFile(filePath, targetName)
-    } catch (err) {
-      logger.warn(`[${PLUGIN_NAME}] 文件发送失败: ${err.message}`)
-      if (cfg.ffmpegCompress !== false && (ext !== 'mp3' || size > 8 * 1024 * 1024)) {
-        try {
-          const mp3Path = compressedPath || `${uniquePrefix}_file.mp3`
-          if (!compressedPath) {
-            await compressToMp3(filePath, mp3Path, Number(cfg.compressBitrate || 128))
-            scheduleCleanup(mp3Path, keepSec)
+      const sendTargetFile = async (p, name) => {
+        const payload = toBase64Uri(p)
+        const trySendFileApi = async (fileArg) => {
+          if (e.isGroup && typeof e.group?.sendFile === 'function') {
+            await e.group.sendFile(fileArg, name)
+            return true
           }
-          fileOk = await sendTargetFile(mp3Path, `${baseName}.mp3`)
-        } catch (err2) {
-          logger.warn(`[${PLUGIN_NAME}] 压缩文件兜底失败: ${err2.message}`)
+          if (typeof e.friend?.sendFile === 'function') {
+            await e.friend.sendFile(fileArg, name)
+            return true
+          }
+          if (typeof segment?.file === 'function') {
+            await e.reply(segment.file(fileArg, name))
+            return true
+          }
+          return false
+        }
+        try {
+          if (await sendViaOneBotMsg(payload, name)) return true
+        } catch (msgErr) {
+          logger.warn(`[${PLUGIN_NAME}] OneBot file 段直发失败 (${(fs.statSync(p).size / 1048576).toFixed(1)}MB): ${msgErr.message}`)
+        }
+        try {
+          return await trySendFileApi(payload)
+        } catch (b64Err) {
+          logger.warn(`[${PLUGIN_NAME}] base64 sendFile 失败 (${(fs.statSync(p).size / 1048576).toFixed(1)}MB): ${b64Err.message}`)
+          return await trySendFileApi(p)
+        }
+      }
+
+      let sendPath = filePath
+      let targetName = `${baseName}.${ext}`
+      if (cfg.ffmpegCompress !== false && size > BASE64_COMPRESS_THRESHOLD) {
+        try {
+          sendPath = await ensureCompactMp3()
+          targetName = `${baseName}.mp3`
+          logger.info(`[${PLUGIN_NAME}] 文件较大 (${(size / 1048576).toFixed(1)}MB)，已压缩为 MP3 发送`)
+        } catch (compErr) {
+          logger.warn(`[${PLUGIN_NAME}] 预压缩失败，尝试发送原文件: ${compErr.message}`)
+        }
+      }
+
+      try {
+        fileOk = await sendTargetFile(sendPath, targetName)
+      } catch (err) {
+        logger.warn(`[${PLUGIN_NAME}] 文件发送失败: ${err.message}`)
+        if (cfg.ffmpegCompress !== false && sendPath === filePath) {
+          try {
+            const compact = await ensureCompactMp3()
+            fileOk = await sendTargetFile(compact, `${baseName}.mp3`)
+          } catch (err2) {
+            logger.warn(`[${PLUGIN_NAME}] 压缩文件兜底失败: ${err2.message}`)
+          }
         }
       }
     }
-  }
 
-  const ok = vocalOk || fileOk
-  return {
-    ok,
-    vocalOk,
-    fileOk,
-    reason: ok ? '' : '语音与文件通道均发送失败',
+    const ok = vocalOk || fileOk
+    return {
+      ok,
+      vocalOk,
+      fileOk,
+      reason: ok ? '' : '语音与文件通道均发送失败',
+    }
+  } finally {
+    scheduleCleanup(filePath, keepSec)
+    if (compressedPath && compressedPath !== filePath) {
+      scheduleCleanup(compressedPath, keepSec)
+    }
   }
 }
