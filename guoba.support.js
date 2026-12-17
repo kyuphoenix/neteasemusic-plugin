@@ -127,6 +127,12 @@ export function supportGuoba() {
           component: 'Switch',
         },
         {
+          field: 'directUrlDelivery',
+          label: '优先直链投递（免服务器中转）',
+          bottomHelpMessage: '开启后直接把音频直链交给协议端下载，不经本机中转；失败时自动回退服务器下载与压缩',
+          component: 'Switch',
+        },
+        {
           field: 'identifyPrefix',
           label: '识别提示前缀',
           component: 'Input',

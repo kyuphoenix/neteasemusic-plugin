@@ -19,6 +19,7 @@ qrLoginEnable: true
 renderListCard: true
 sendNativeCard: false
 sendTextInfo: true
+directUrlDelivery: true
 enableDownloadApi: true
 downloadApi: "https://api.chksz.com/api"
 downloadApiKey: ""
